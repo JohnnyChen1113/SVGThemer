@@ -1,0 +1,52 @@
+{
+  "_comment": "Upload this as a Firestore document in collection: chartPatches / doc ID: violin",
+  "_instructions": [
+    "1. Go to Firebase Console → Firestore → chartPatches collection",
+    "2. Click 'Add document', set Document ID to: violin",
+    "3. Click 'Add field' and paste each field below",
+    "OR use the Firebase Admin SDK / REST API to upload this JSON directly"
+  ],
+
+  "label":     "Violin Plot",
+  "chartType": "violin",
+  "controls": [
+    {
+      "key":     "violinWidth",
+      "label":   "Violin stroke width",
+      "type":    "slider",
+      "min":     0.25,
+      "max":     4,
+      "step":    0.25,
+      "default": 1,
+      "applyTo": "strokeWidth"
+    },
+    {
+      "key":     "fontSize",
+      "label":   "Font size (×)",
+      "type":    "slider",
+      "min":     0.6,
+      "max":     2,
+      "step":    0.05,
+      "default": 1,
+      "applyTo": "fontSize"
+    },
+    {
+      "key":     "fontFamily",
+      "label":   "Font",
+      "type":    "select",
+      "options": ["Arial","Helvetica","Times New Roman","Georgia","Courier New","Verdana"],
+      "default": "Arial",
+      "applyTo": "fontFamily"
+    },
+    {
+      "key":     "letterSpacing",
+      "label":   "Letter spacing",
+      "type":    "slider",
+      "min":     -2,
+      "max":     8,
+      "step":    0.5,
+      "default": 0,
+      "applyTo": "letterSpacing"
+    }
+  ]
+}
