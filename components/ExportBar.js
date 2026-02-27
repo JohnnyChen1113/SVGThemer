@@ -63,7 +63,7 @@ export default function ExportBar({ svgText, fileName }) {
         img.onerror = reject;
       });
 
-      ctx.drawImage(img, 0, 0);
+      ctx.drawImage(img, 0, 0, w, h);
       URL.revokeObjectURL(url);
 
       // Export as PNG

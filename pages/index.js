@@ -3,27 +3,59 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import Head from "next/head";
 import { parseSVG, applyTheme } from "../lib/svgParser";
 import { loadPatch } from "../lib/patches";
+import useUndoRedo from "../lib/useUndoRedo";
 import ControlPanel from "../components/ControlPanel";
 import ColorMapper  from "../components/ColorMapper";
 import ExportBar    from "../components/ExportBar";
 import TextEditor   from "../components/TextEditor";
+import PreviewOverlay from "../components/PreviewOverlay";
+import ThemeManager from "../components/ThemeManager";
+import { PRESET_CATEGORIES } from "../lib/colorPresets";
+
+const INITIAL_EDITABLE = {
+  colorMap: {},
+  controls: {},
+  textEdits: {},
+  globalFont: "",
+  globalFontSize: 1,
+  gradientEdits: {},
+  canvasPadding: { top: 0, bottom: 0, left: 0, right: 0 },
+};
 
 export default function Home() {
   const [svgText,      setSvgText]      = useState(null);
   const [parsed,       setParsed]       = useState(null);
   const [patch,        setPatch]        = useState(null);
-  const [colorMap,     setColorMap]     = useState({});
-  const [controls,     setControls]     = useState({});
-  const [textEdits,    setTextEdits]    = useState({});   // { nodeId: { newContent, newFontSize, newFontFamily } }
-  const [globalFont,   setGlobalFont]   = useState("");
-  const [globalFontSize, setGlobalFontSize] = useState(1);
-  const [gradientEdits,  setGradientEdits]  = useState({});  // { gradId: [color, color, …] }
   const [previewSvg,   setPreviewSvg]   = useState(null);
   const [loading,      setLoading]      = useState(false);
   const [fileName,     setFileName]     = useState("");
   const [dragOver,     setDragOver]     = useState(false);
-  const [activeTab,    setActiveTab]    = useState("colors"); // colors | text | export
+  const [activeTab,    setActiveTab]    = useState("colors"); // colors | text | export | themes
+  const [selectedTextId, setSelectedTextId] = useState(null);
   const fileInputRef = useRef();
+  const previewRef = useRef();
+
+  // ── Undo/redo managed editable state ──────────────────────────────────────
+  const {
+    state: editable,
+    setState: setEditable,
+    undo, redo, canUndo, canRedo,
+    resetHistory,
+  } = useUndoRedo(INITIAL_EDITABLE);
+
+  const { colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding } = editable;
+
+  // ── Keyboard shortcuts (Cmd+Z / Cmd+Shift+Z) ─────────────────────────────
+  useEffect(() => {
+    const handler = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) { redo(); } else { undo(); }
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [undo, redo]);
 
   // ── Load file ───────────────────────────────────────────────────────────────
   const loadFile = useCallback(async (file) => {
@@ -45,34 +77,35 @@ export default function Home() {
 
       const initControls = {};
       for (const ctrl of (p?.controls || [])) initControls[ctrl.key] = ctrl.default;
-      setControls(initControls);
 
       const initColors = {};
       for (const hex of Object.keys(result?.colorGroups || {})) initColors[hex] = hex;
-      setColorMap(initColors);
 
-      setTextEdits({});
-      setGlobalFont("");
-      setGlobalFontSize(1);
-      setGradientEdits({});
+      resetHistory({
+        colorMap: initColors,
+        controls: initControls,
+        textEdits: {},
+        globalFont: "",
+        globalFontSize: 1,
+        gradientEdits: {},
+        canvasPadding: { top: 0, bottom: 0, left: 0, right: 0 },
+      });
     } catch (err) {
       console.error(err);
       alert("Error loading SVG: " + err.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [resetHistory]);
 
   // ── Re-apply theme on any change ────────────────────────────────────────────
   useEffect(() => {
     if (!svgText || !parsed) return;
 
-    // Build textEdits array for applyTheme
+    // Build textEdits array for applyTheme (id-based, no fullTag/offset)
     const textEditsList = Object.entries(textEdits).map(([id, edit]) => {
-      const node = parsed.textNodes.find(n => n.id === id);
-      if (!node) return null;
-      return { ...node, ...edit };
-    }).filter(Boolean);
+      return { id, ...edit };
+    });
 
     // Build gradientStops map for applyTheme
     const gradientStopsMap = {};
@@ -82,15 +115,16 @@ export default function Home() {
 
     const theme = {
       colorMap,
-      strokeWidth:   controls.lineWidth ?? controls.barStrokeWidth ?? controls.strokeWidth ?? null,
+      strokeWidth:   controls.lineWidth ?? controls.strokeWidth ?? null,
       fontFamily:    globalFont || null,
       fontSizeScale: globalFontSize !== 1 ? globalFontSize : null,
       textEdits:     textEditsList,
       gradientStops: gradientStopsMap,
+      canvasPadding: canvasPadding || { top: 0, bottom: 0, left: 0, right: 0 },
     };
 
     setPreviewSvg(applyTheme(svgText, theme));
-  }, [svgText, parsed, colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits]);
+  }, [svgText, parsed, colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding]);
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   const onDrop = useCallback(e => {
@@ -99,39 +133,125 @@ export default function Home() {
     if (file) loadFile(file);
   }, [loadFile]);
 
-  const onColorChange    = useCallback((old, nw) => setColorMap(p => ({...p, [old]: nw})), []);
-  const onControlChange  = useCallback((k, v) => setControls(p => ({...p, [k]: v})), []);
+  const onColorChange = useCallback((old, nw) =>
+    setEditable(prev => ({ ...prev, colorMap: { ...prev.colorMap, [old]: nw } })), [setEditable]);
 
-  const onTextEdit = useCallback((id, node, field, val) => {
-    setTextEdits(prev => ({
+  const onControlChange = useCallback((k, v) =>
+    setEditable(prev => ({ ...prev, controls: { ...prev.controls, [k]: v } })), [setEditable]);
+
+  const onTextEdit = useCallback((id, field, val) => {
+    setEditable(prev => ({
       ...prev,
-      [id]: { ...(prev[id] || {}), fullTag: node.fullTag, offset: node.offset, [field]: val },
+      textEdits: {
+        ...prev.textEdits,
+        [id]: { ...(prev.textEdits[id] || {}), [field]: val },
+      },
     }));
-  }, []);
+  }, [setEditable]);
+
+  const onBatchTextEdit = useCallback((nodeIds, field, value) => {
+    setEditable(prev => {
+      const nextEdits = { ...prev.textEdits };
+      for (const id of nodeIds) {
+        nextEdits[id] = {
+          ...(nextEdits[id] || {}),
+          [field]: value,
+        };
+      }
+      return { ...prev, textEdits: nextEdits };
+    });
+  }, [setEditable]);
 
   const onGradientChange = useCallback((gradId, stopIdx, newColor) => {
-    setGradientEdits(prev => {
+    setEditable(prev => {
       const grad = parsed.gradientStops.find(g => g.id === gradId);
-      const current = prev[gradId] || grad.stops.map(s => s.color);
+      const current = prev.gradientEdits[gradId] || grad.stops.map(s => s.color);
       const updated = [...current];
       updated[stopIdx] = newColor;
-      return { ...prev, [gradId]: updated };
+      return { ...prev, gradientEdits: { ...prev.gradientEdits, [gradId]: updated } };
     });
-  }, [parsed]);
+  }, [parsed, setEditable]);
+
+  const onGlobalFont = useCallback((v) =>
+    setEditable(prev => ({ ...prev, globalFont: v })), [setEditable]);
+
+  const onGlobalFontSize = useCallback((v) =>
+    setEditable(prev => ({ ...prev, globalFontSize: v })), [setEditable]);
+
+  const onTextEditMulti = useCallback((id, edits) => {
+    setEditable(prev => ({
+      ...prev,
+      textEdits: {
+        ...prev.textEdits,
+        [id]: { ...(prev.textEdits[id] || {}), ...edits },
+      },
+    }));
+  }, [setEditable]);
+
+  const onCanvasPadding = useCallback((v) =>
+    setEditable(prev => ({ ...prev, canvasPadding: v })), [setEditable]);
+
+  const onLoadTheme = useCallback((data) => {
+    setEditable(prev => ({
+      ...prev,
+      colorMap: data.colorMap || prev.colorMap,
+      controls: data.controls || prev.controls,
+      textEdits: data.textEdits || prev.textEdits,
+      globalFont: data.globalFont ?? prev.globalFont,
+      globalFontSize: data.globalFontSize ?? prev.globalFontSize,
+      gradientEdits: data.gradientEdits || prev.gradientEdits,
+      canvasPadding: data.canvasPadding ?? prev.canvasPadding,
+    }));
+  }, [setEditable]);
 
   // ── Color palette presets ─────────────────────────────────────────────────
-  const PRESETS = [
-    { label:"Publication", colors:["#2C7BB6","#D7191C","#1A9641","#FDAE61","#756BB1","#636363"] },
-    { label:"Pastel",      colors:["#AEC6CF","#FFB347","#B5EAD7","#FF9AA2","#C7CEEA","#FFDAC1"] },
-    { label:"Vivid",       colors:["#E63946","#F4A261","#2A9D8F","#264653","#E9C46A","#A8DADC"] },
-    { label:"Grayscale",   colors:["#111111","#444444","#777777","#AAAAAA","#CCCCCC","#EEEEEE"] },
-    { label:"Nature",      colors:["#386641","#6A994E","#A7C957","#F2E8CF","#BC4749","#BC6C25"] },
-  ];
+  // ── Preview click-to-select text ────────────────────────────────────────────
+  const handlePreviewClick = useCallback((e) => {
+    if (!parsed?.textNodes?.length) return;
+    // Walk up from click target to find a <text> element
+    let el = e.target;
+    while (el && el.tagName !== 'text' && el.tagName !== 'TEXT') {
+      if (el === e.currentTarget) { setSelectedTextId(null); return; }
+      el = el.parentElement;
+    }
+    if (!el || (el.tagName !== 'text' && el.tagName !== 'TEXT')) { setSelectedTextId(null); return; }
+
+    // Get the text content from the clicked element
+    const clickedText = el.textContent.trim();
+    if (!clickedText) return;
+
+    // Find matching text node — try exact match first, then substring
+    let match = parsed.textNodes.find(n => n.content === clickedText);
+    if (!match) {
+      match = parsed.textNodes.find(n =>
+        clickedText.includes(n.content) || n.content.includes(clickedText)
+      );
+    }
+    if (match) {
+      setSelectedTextId(match.id);
+      setActiveTab("text");
+    }
+  }, [parsed]);
+
+  // Add hover cursor style for text elements in preview
+  useEffect(() => {
+    const container = previewRef.current;
+    if (!container || !parsed?.textNodes?.length) return;
+    const svgEl = container.querySelector('svg');
+    if (!svgEl) return;
+    const textEls = svgEl.querySelectorAll('text');
+    textEls.forEach(el => { el.style.cursor = 'pointer'; });
+    return () => { textEls.forEach(el => { el.style.cursor = ''; }); };
+  }, [previewSvg, parsed]);
+
+  const [expandedPresetCat, setExpandedPresetCat] = useState("Journals");
   const applyPreset = useCallback((preset) => {
-    const newMap = {};
-    Object.keys(colorMap).forEach((k, i) => { newMap[k] = preset.colors[i % preset.colors.length]; });
-    setColorMap(newMap);
-  }, [colorMap]);
+    setEditable(prev => {
+      const newMap = {};
+      Object.keys(prev.colorMap).forEach((k, i) => { newMap[k] = preset.colors[i % preset.colors.length]; });
+      return { ...prev, colorMap: newMap };
+    });
+  }, [setEditable]);
 
   return (
     <>
@@ -149,6 +269,17 @@ export default function Home() {
               <span style={S.logoMark}>◈</span>
               <span style={S.logoText}>SVG Themer</span>
             </div>
+
+            {/* Undo / Redo buttons */}
+            {parsed && (
+              <div style={{ display:"flex", gap:4, marginLeft:16 }}>
+                <button onClick={undo} disabled={!canUndo} title="撤销 (Cmd+Z)"
+                  style={{ ...S.undoBtn, opacity: canUndo ? 1 : 0.3 }}>↶</button>
+                <button onClick={redo} disabled={!canRedo} title="重做 (Cmd+Shift+Z)"
+                  style={{ ...S.undoBtn, opacity: canRedo ? 1 : 0.3 }}>↷</button>
+              </div>
+            )}
+
             <div style={S.headerSub}>Upload · Restyle · Export</div>
           </div>
         </header>
@@ -195,7 +326,7 @@ export default function Home() {
 
                   {/* Tabs */}
                   <div style={S.tabs}>
-                    {[["colors","🎨 Colors"],["text","✏️ Text"],["export","↓ Export"]].map(([id, label]) => (
+                    {[["colors","🎨 Colors"],["text","✏️ Text"],["themes","💾 Themes"],["export","↓ Export"]].map(([id, label]) => (
                       <button key={id} style={{...S.tab, ...(activeTab===id ? S.tabActive : {})}}
                         onClick={() => setActiveTab(id)}>{label}</button>
                     ))}
@@ -207,17 +338,37 @@ export default function Home() {
                   <>
                     <div style={S.sideSection}>
                       <div style={S.sectionLabel}>PALETTE PRESETS</div>
-                      <div style={S.presetRow}>
-                        {PRESETS.map(p => (
-                          <button key={p.label} style={S.presetBtn} onClick={() => applyPreset(p)}>
-                            <div style={S.presetSwatches}>
-                              {p.colors.slice(0,4).map((c,i) =>
-                                <div key={i} style={{...S.presetSwatch, background:c}} />)}
+                      {PRESET_CATEGORIES.map(cat => (
+                        <div key={cat.label} style={{ marginBottom:2 }}>
+                          <div
+                            style={{
+                              display:"flex", justifyContent:"space-between", alignItems:"center",
+                              padding:"5px 0", cursor:"pointer", userSelect:"none",
+                            }}
+                            onClick={() => setExpandedPresetCat(expandedPresetCat === cat.label ? null : cat.label)}
+                          >
+                            <span style={{ fontSize:10, color: expandedPresetCat === cat.label ? TEXT : MUTED, fontWeight:500 }}>
+                              {cat.label}
+                            </span>
+                            <span style={{ fontSize:9, color:MUTED }}>
+                              {cat.palettes.length}  {expandedPresetCat === cat.label ? "▲" : "▼"}
+                            </span>
+                          </div>
+                          {expandedPresetCat === cat.label && (
+                            <div style={S.presetRow}>
+                              {cat.palettes.map(p => (
+                                <button key={p.label} style={S.presetBtn} onClick={() => applyPreset(p)}>
+                                  <div style={S.presetSwatches}>
+                                    {p.colors.slice(0,6).map((c,i) =>
+                                      <div key={i} style={{...S.presetSwatch, background:c}} />)}
+                                  </div>
+                                  <span style={S.presetLabel}>{p.label}</span>
+                                </button>
+                              ))}
                             </div>
-                            <span style={S.presetLabel}>{p.label}</span>
-                          </button>
-                        ))}
-                      </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                     <div style={S.sideSection}>
                       <div style={S.sectionLabel}>COLORS</div>
@@ -240,10 +391,24 @@ export default function Home() {
                     textEdits={textEdits}
                     globalFont={globalFont}
                     globalFontSize={globalFontSize}
+                    selectedTextId={selectedTextId}
+                    canvasPadding={canvasPadding}
                     onTextEdit={onTextEdit}
-                    onGlobalFont={setGlobalFont}
-                    onGlobalFontSize={setGlobalFontSize}
+                    onBatchTextEdit={onBatchTextEdit}
+                    onGlobalFont={onGlobalFont}
+                    onGlobalFontSize={onGlobalFontSize}
                     onGradientChange={onGradientChange}
+                    onSelectText={setSelectedTextId}
+                    onCanvasPadding={onCanvasPadding}
+                  />
+                )}
+
+                {/* ── THEMES TAB ── */}
+                {activeTab === "themes" && (
+                  <ThemeManager
+                    editable={editable}
+                    currentColors={colorMap}
+                    onLoadTheme={onLoadTheme}
                   />
                 )}
 
@@ -257,10 +422,23 @@ export default function Home() {
 
               {/* ── PREVIEW ── */}
               <div style={S.previewPane}>
-                <div data-preview="true"
-                  style={S.previewInner}
-                  dangerouslySetInnerHTML={{ __html: previewSvg || "" }}
-                />
+                <div style={{ position:"relative", width:"100%", height:"100%" }}>
+                  <div data-preview="true" ref={previewRef}
+                    style={S.previewInner}
+                    onClick={handlePreviewClick}
+                    dangerouslySetInnerHTML={{ __html: previewSvg || "" }}
+                  />
+                  {selectedTextId && parsed?.textNodes?.length > 0 && (
+                    <PreviewOverlay
+                      previewRef={previewRef}
+                      textNodes={parsed.textNodes}
+                      textEdits={textEdits}
+                      selectedTextId={selectedTextId}
+                      onTextEditMulti={onTextEditMulti}
+                      previewSvg={previewSvg}
+                    />
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -290,6 +468,9 @@ const S = {
   headerSub:   { fontSize:11, color:MUTED, marginLeft:"auto" },
   main:        { flex:1, padding:"20px 28px", maxWidth:1400, margin:"0 auto", width:"100%" },
 
+  undoBtn:     { fontSize:16, background:"none", border:`1px solid ${BORDER}`, color:TEXT,
+                 borderRadius:6, padding:"2px 8px", cursor:"pointer", fontFamily:MONO, lineHeight:1 },
+
   uploadWrapper: { display:"flex", flexDirection:"column", alignItems:"center", paddingTop:80, gap:24 },
   dropzone:    { width:"100%", maxWidth:580, border:`2px dashed ${BORDER}`, borderRadius:18,
                  padding:"64px 36px", display:"flex", flexDirection:"column", alignItems:"center",
@@ -312,7 +493,7 @@ const S = {
   fileName:     { fontSize:10, color:MUTED, wordBreak:"break-all", marginBottom:10 },
 
   tabs:        { display:"flex", gap:4, marginTop:8 },
-  tab:         { flex:1, padding:"6px 0", background:"none", border:`1px solid ${BORDER}`, borderRadius:8, color:MUTED, fontSize:11, cursor:"pointer", fontFamily:MONO, transition:"all 0.15s" },
+  tab:         { flex:1, padding:"6px 0", background:"none", border:`1px solid ${BORDER}`, borderRadius:8, color:MUTED, fontSize:10, cursor:"pointer", fontFamily:MONO, transition:"all 0.15s" },
   tabActive:   { background:`${ACCENT}22`, borderColor:`${ACCENT}66`, color:ACCENT },
 
   presetRow:     { display:"flex", flexDirection:"column", gap:5 },

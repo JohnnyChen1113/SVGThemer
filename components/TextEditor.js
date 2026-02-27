@@ -1,8 +1,8 @@
 // components/TextEditor.js
 // Per-text-node editing: content, font size, font family
-// Plus global font controls and gradient colorbar editor
+// Plus global font controls, batch editing, and gradient colorbar editor
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 
 const MONO   = "'DM Mono', monospace";
 const ACCENT = "#6C63FF";
@@ -10,7 +10,6 @@ const BORDER = "#2A2A36";
 const TEXT   = "#E8E8F0";
 const MUTED  = "#888899";
 const SURF2  = "#1e1e28";
-const GREEN  = "#1A9641";
 
 const FONTS = [
   "Arial","Helvetica","Times New Roman","Georgia",
@@ -25,6 +24,8 @@ const ROLE_LABEL = {
   other:     "💬 Other",
 };
 
+const BATCH_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24];
+
 // ── Main export ───────────────────────────────────────────────────────────────
 
 export default function TextEditor({
@@ -33,12 +34,35 @@ export default function TextEditor({
   textEdits,
   globalFont,
   globalFontSize,
+  selectedTextId,
+  canvasPadding,
   onTextEdit,
+  onBatchTextEdit,
   onGlobalFont,
   onGlobalFontSize,
   onGradientChange,
+  onSelectText,
+  onCanvasPadding,
 }) {
   const [expandedRole, setExpandedRole] = useState(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selected, setSelected] = useState(new Set());
+  const [batchSize, setBatchSize] = useState("");
+  const [batchFont, setBatchFont] = useState("");
+  const selectedRef = useRef(null);
+
+  // Auto-expand role and scroll to node when selectedTextId changes
+  useEffect(() => {
+    if (!selectedTextId || !textNodes?.length) return;
+    const node = textNodes.find(n => n.id === selectedTextId);
+    if (node) {
+      setExpandedRole(node.role);
+      // Scroll to selected node after DOM update
+      setTimeout(() => {
+        selectedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 100);
+    }
+  }, [selectedTextId, textNodes]);
 
   // Group text nodes by role
   const byRole = {};
@@ -48,6 +72,41 @@ export default function TextEditor({
   }
 
   const hasTextNodes = (textNodes || []).length > 0;
+
+  // Toggle one node
+  const toggleNode = useCallback((id) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }, []);
+
+  // Toggle all nodes of a role
+  const toggleRole = useCallback((role) => {
+    const nodes = byRole[role] || [];
+    const ids = nodes.map(n => n.id);
+    setSelected(prev => {
+      const next = new Set(prev);
+      const allSelected = ids.every(id => next.has(id));
+      if (allSelected) {
+        ids.forEach(id => next.delete(id));
+      } else {
+        ids.forEach(id => next.add(id));
+      }
+      return next;
+    });
+  }, [byRole]);
+
+  // Apply batch edit
+  const applyBatch = useCallback(() => {
+    if (!selected.size) return;
+    const ids = Array.from(selected);
+    if (batchSize) onBatchTextEdit(ids, "newFontSize", parseFloat(batchSize));
+    if (batchFont) onBatchTextEdit(ids, "newFontFamily", batchFont);
+    setBatchSize("");
+    setBatchFont("");
+  }, [selected, batchSize, batchFont, onBatchTextEdit]);
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:0 }}>
@@ -83,6 +142,24 @@ export default function TextEditor({
         </div>
       </div>
 
+      {/* ── Canvas padding (directional) ── */}
+      <div style={S.section}>
+        <div style={S.sectionLabel}>画布扩展</div>
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:6 }}>
+          {[["top","上"],["bottom","下"],["left","左"],["right","右"]].map(([dir, label]) => (
+            <div key={dir} style={{ display:"flex", alignItems:"center", gap:4 }}>
+              <span style={{ fontSize:10, color:MUTED, width:14, textAlign:"right" }}>{label}</span>
+              <input type="number" min={0} max={999} step={10}
+                value={(canvasPadding && canvasPadding[dir]) || 0}
+                onChange={e => onCanvasPadding({ ...canvasPadding, [dir]: parseInt(e.target.value, 10) || 0 })}
+                style={{ ...S.numInput, flex:1, fontSize:10 }}
+              />
+              <span style={{ fontSize:9, color:MUTED }}>px</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
       {/* ── No text nodes warning ── */}
       {!hasTextNodes && (
         <div style={{ ...S.section, background:"#1a1520" }}>
@@ -97,28 +174,116 @@ export default function TextEditor({
         </div>
       )}
 
-      {/* ── Per-node editing grouped by role ── */}
-      {hasTextNodes && Object.entries(byRole).map(([role, nodes]) => (
-        <div key={role}>
-          {/* Role header — collapsible */}
-          <div style={S.roleHeader}
-            onClick={() => setExpandedRole(expandedRole === role ? null : role)}>
-            <span style={{ fontSize:12 }}>{ROLE_LABEL[role] || role}</span>
-            <span style={{ fontSize:10, color:MUTED }}>
-              {nodes.length} 个  {expandedRole === role ? "▲" : "▼"}
-            </span>
-          </div>
-
-          {expandedRole === role && nodes.map(node => (
-            <TextNodeRow
-              key={node.id}
-              node={node}
-              edit={textEdits?.[node.id] || {}}
-              onChange={(field, val) => onTextEdit(node.id, node, field, val)}
-            />
-          ))}
+      {/* ── Batch mode toggle ── */}
+      {hasTextNodes && (
+        <div style={{ ...S.section, display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+          <span style={{ fontSize:11, color:TEXT }}>批量编辑</span>
+          <button
+            onClick={() => { setBatchMode(!batchMode); setSelected(new Set()); }}
+            style={{
+              fontSize:10, padding:"3px 10px", borderRadius:6, cursor:"pointer",
+              fontFamily:MONO, border:`1px solid ${batchMode ? ACCENT : BORDER}`,
+              background: batchMode ? `${ACCENT}22` : "none",
+              color: batchMode ? ACCENT : MUTED,
+            }}
+          >
+            {batchMode ? "退出批量" : "进入批量"}
+          </button>
         </div>
-      ))}
+      )}
+
+      {/* ── Per-node editing grouped by role ── */}
+      {hasTextNodes && Object.entries(byRole).map(([role, nodes]) => {
+        const roleIds = nodes.map(n => n.id);
+        const allChecked = batchMode && roleIds.every(id => selected.has(id));
+        const someChecked = batchMode && roleIds.some(id => selected.has(id));
+
+        return (
+          <div key={role}>
+            {/* Role header — collapsible */}
+            <div style={S.roleHeader}>
+              {batchMode && (
+                <input type="checkbox" checked={allChecked}
+                  ref={el => { if (el) el.indeterminate = someChecked && !allChecked; }}
+                  onChange={() => toggleRole(role)}
+                  style={{ marginRight:8, accentColor:ACCENT, cursor:"pointer" }}
+                />
+              )}
+              <div style={{ flex:1, cursor:"pointer" }}
+                onClick={() => setExpandedRole(expandedRole === role ? null : role)}>
+                <span style={{ fontSize:12 }}>{ROLE_LABEL[role] || role}</span>
+              </div>
+              <span style={{ fontSize:10, color:MUTED, cursor:"pointer" }}
+                onClick={() => setExpandedRole(expandedRole === role ? null : role)}>
+                {nodes.length} 个  {expandedRole === role ? "▲" : "▼"}
+              </span>
+            </div>
+
+            {expandedRole === role && nodes.map(node => {
+              const isSelected = selectedTextId === node.id;
+              return (
+                <div key={node.id}
+                  ref={isSelected ? selectedRef : null}
+                  onClick={() => onSelectText?.(node.id)}
+                  style={{
+                    display:"flex", alignItems:"flex-start",
+                    ...(isSelected ? { background:`${ACCENT}11`, borderLeft:`2px solid ${ACCENT}` } : {}),
+                  }}>
+                  {batchMode && (
+                    <div style={{ padding:"12px 0 0 16px" }}>
+                      <input type="checkbox" checked={selected.has(node.id)}
+                        onChange={() => toggleNode(node.id)}
+                        style={{ accentColor:ACCENT, cursor:"pointer" }}
+                      />
+                    </div>
+                  )}
+                  <div style={{ flex:1 }}>
+                    <TextNodeRow
+                      node={node}
+                      edit={textEdits?.[node.id] || {}}
+                      onChange={(field, val) => onTextEdit(node.id, field, val)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+
+      {/* ── Batch action bar ── */}
+      {batchMode && selected.size > 0 && (
+        <div style={{
+          padding:"12px 16px",
+          background:"#1a1a2e",
+          borderTop:`2px solid ${ACCENT}44`,
+          borderBottom:`1px solid ${BORDER}`,
+        }}>
+          <div style={{ fontSize:10, color:ACCENT, marginBottom:8, fontFamily:MONO }}>
+            已选 {selected.size} 个节点
+          </div>
+          <div style={{ display:"flex", gap:6, alignItems:"center", flexWrap:"wrap" }}>
+            <select value={batchSize} onChange={e => setBatchSize(e.target.value)}
+              style={{ ...S.select, width:70, marginBottom:0, fontSize:10 }}>
+              <option value="">字号</option>
+              {BATCH_SIZES.map(s => <option key={s} value={s}>{s}pt</option>)}
+            </select>
+            <select value={batchFont} onChange={e => setBatchFont(e.target.value)}
+              style={{ ...S.select, flex:1, marginBottom:0, fontSize:10 }}>
+              <option value="">字体</option>
+              {FONTS.map(f => <option key={f} value={f} style={{fontFamily:f}}>{f}</option>)}
+            </select>
+            <button onClick={applyBatch}
+              style={{
+                fontSize:10, padding:"5px 12px", borderRadius:6, cursor:"pointer",
+                fontFamily:MONO, border:"none",
+                background:ACCENT, color:"#fff",
+              }}>
+              应用
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── Gradient / colorbar editor ── */}
       {(gradientStops || []).length > 0 && (
@@ -143,6 +308,10 @@ function TextNodeRow({ node, edit, onChange }) {
   const currentContent    = edit.newContent    ?? node.content;
   const currentFontSize   = edit.newFontSize   ?? node.fontSize;
   const currentFontFamily = edit.newFontFamily ?? node.fontFamily;
+  const dx       = edit.newDx || 0;
+  const dy       = edit.newDy || 0;
+  const rotation = edit.newRotation || 0;
+  const hasTransform = dx !== 0 || dy !== 0 || rotation !== 0;
 
   return (
     <div style={S.nodeRow}>
@@ -175,6 +344,50 @@ function TextNodeRow({ node, edit, onChange }) {
           <option value="">— 字体 —</option>
           {FONTS.map(f => <option key={f} value={f} style={{fontFamily:f}}>{f}</option>)}
         </select>
+      </div>
+
+      {/* Position offset + rotation row */}
+      <div style={{ display:"flex", gap:4, alignItems:"center", marginTop:5 }}>
+        <span style={{ fontSize:9, color:MUTED, width:16 }}>dx</span>
+        <input type="number" step={1}
+          value={dx}
+          onChange={e => onChange("newDx", parseFloat(e.target.value) || 0)}
+          style={{ ...S.numInput, width:48, fontSize:10 }}
+          title="水平偏移"
+        />
+        <span style={{ fontSize:9, color:MUTED, width:16 }}>dy</span>
+        <input type="number" step={1}
+          value={dy}
+          onChange={e => onChange("newDy", parseFloat(e.target.value) || 0)}
+          style={{ ...S.numInput, width:48, fontSize:10 }}
+          title="垂直偏移"
+        />
+        <span style={{ fontSize:9, color:MUTED, width:10 }}>R</span>
+        <input type="number" min={-360} max={360} step={1}
+          value={rotation}
+          onChange={e => onChange("newRotation", parseFloat(e.target.value) || 0)}
+          style={{ ...S.numInput, width:48, fontSize:10 }}
+          title="旋转角度"
+        />
+        <span style={{ fontSize:9, color:MUTED }}>°</span>
+        {hasTransform && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange("newDx", 0);
+              onChange("newDy", 0);
+              onChange("newRotation", 0);
+            }}
+            style={{
+              fontSize:9, padding:"2px 6px", borderRadius:4, cursor:"pointer",
+              fontFamily:MONO, border:`1px solid ${BORDER}`, background:"none", color:MUTED,
+              marginLeft:"auto",
+            }}
+            title="重置位置和旋转"
+          >
+            重置
+          </button>
+        )}
       </div>
     </div>
   );
@@ -229,10 +442,9 @@ const S = {
     color:MUTED, marginBottom:10, fontFamily:MONO,
   },
   roleHeader: {
-    display:"flex", justifyContent:"space-between", alignItems:"center",
+    display:"flex", alignItems:"center",
     padding:"10px 16px",
     borderBottom:`1px solid ${BORDER}`,
-    cursor:"pointer",
     background:SURF2,
     userSelect:"none",
   },
