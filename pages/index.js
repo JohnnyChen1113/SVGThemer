@@ -20,6 +20,7 @@ const INITIAL_EDITABLE = {
   globalFontSize: 1,
   gradientEdits: {},
   canvasPadding: { top: 0, bottom: 0, left: 0, right: 0 },
+  canvasPaddingColor: "#ffffff",
 };
 
 export default function Home() {
@@ -32,6 +33,8 @@ export default function Home() {
   const [dragOver,     setDragOver]     = useState(false);
   const [activeTab,    setActiveTab]    = useState("colors"); // colors | text | export | themes
   const [selectedTextId, setSelectedTextId] = useState(null);
+  const [zoomLevel,    setZoomLevel]    = useState(1);
+  const [showOriginal, setShowOriginal] = useState(false);
   const fileInputRef = useRef();
   const previewRef = useRef();
 
@@ -43,7 +46,7 @@ export default function Home() {
     resetHistory,
   } = useUndoRedo(INITIAL_EDITABLE);
 
-  const { colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding } = editable;
+  const { colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding, canvasPaddingColor } = editable;
 
   // ── Keyboard shortcuts (Cmd+Z / Cmd+Shift+Z) ─────────────────────────────
   useEffect(() => {
@@ -56,6 +59,22 @@ export default function Home() {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [undo, redo]);
+
+  // ── Preview zoom (Ctrl/Cmd + scroll) ────────────────────────────────────────
+  useEffect(() => {
+    const container = previewRef.current;
+    if (!container) return;
+    const handler = (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoomLevel(prev => {
+        const delta = e.deltaY > 0 ? -0.1 : 0.1;
+        return Math.min(4, Math.max(0.25, +(prev + delta).toFixed(2)));
+      });
+    };
+    container.addEventListener('wheel', handler, { passive: false });
+    return () => container.removeEventListener('wheel', handler);
+  }, [parsed]);
 
   // ── Load file ───────────────────────────────────────────────────────────────
   const loadFile = useCallback(async (file) => {
@@ -89,6 +108,7 @@ export default function Home() {
         globalFontSize: 1,
         gradientEdits: {},
         canvasPadding: { top: 0, bottom: 0, left: 0, right: 0 },
+        canvasPaddingColor: "#ffffff",
       });
     } catch (err) {
       console.error(err);
@@ -115,16 +135,18 @@ export default function Home() {
 
     const theme = {
       colorMap,
-      strokeWidth:   controls.lineWidth ?? controls.strokeWidth ?? null,
       fontFamily:    globalFont || null,
       fontSizeScale: globalFontSize !== 1 ? globalFontSize : null,
       textEdits:     textEditsList,
       gradientStops: gradientStopsMap,
       canvasPadding: canvasPadding || { top: 0, bottom: 0, left: 0, right: 0 },
+      canvasPaddingColor: canvasPaddingColor || "#ffffff",
+      controls,
+      controlDefs: patch?.controls,
     };
 
     setPreviewSvg(applyTheme(svgText, theme));
-  }, [svgText, parsed, colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding]);
+  }, [svgText, parsed, colorMap, controls, textEdits, globalFont, globalFontSize, gradientEdits, canvasPadding, canvasPaddingColor, patch]);
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   const onDrop = useCallback(e => {
@@ -191,6 +213,9 @@ export default function Home() {
   const onCanvasPadding = useCallback((v) =>
     setEditable(prev => ({ ...prev, canvasPadding: v })), [setEditable]);
 
+  const onCanvasPaddingColor = useCallback((v) =>
+    setEditable(prev => ({ ...prev, canvasPaddingColor: v })), [setEditable]);
+
   const onLoadTheme = useCallback((data) => {
     setEditable(prev => ({
       ...prev,
@@ -201,6 +226,7 @@ export default function Home() {
       globalFontSize: data.globalFontSize ?? prev.globalFontSize,
       gradientEdits: data.gradientEdits || prev.gradientEdits,
       canvasPadding: data.canvasPadding ?? prev.canvasPadding,
+      canvasPaddingColor: data.canvasPaddingColor ?? prev.canvasPaddingColor,
     }));
   }, [setEditable]);
 
@@ -245,10 +271,15 @@ export default function Home() {
   }, [previewSvg, parsed]);
 
   const [expandedPresetCat, setExpandedPresetCat] = useState("Journals");
+  const NEUTRAL = new Set(['#ffffff', '#000000']);
   const applyPreset = useCallback((preset) => {
     setEditable(prev => {
       const newMap = {};
-      Object.keys(prev.colorMap).forEach((k, i) => { newMap[k] = preset.colors[i % preset.colors.length]; });
+      let ci = 0;
+      Object.keys(prev.colorMap).forEach(k => {
+        if (NEUTRAL.has(k)) { newMap[k] = k; }              // keep neutral as-is
+        else { newMap[k] = preset.colors[ci++ % preset.colors.length]; }
+      });
       return { ...prev, colorMap: newMap };
     });
   }, [setEditable]);
@@ -393,6 +424,7 @@ export default function Home() {
                     globalFontSize={globalFontSize}
                     selectedTextId={selectedTextId}
                     canvasPadding={canvasPadding}
+                    canvasPaddingColor={canvasPaddingColor}
                     onTextEdit={onTextEdit}
                     onBatchTextEdit={onBatchTextEdit}
                     onGlobalFont={onGlobalFont}
@@ -400,6 +432,7 @@ export default function Home() {
                     onGradientChange={onGradientChange}
                     onSelectText={setSelectedTextId}
                     onCanvasPadding={onCanvasPadding}
+                    onCanvasPaddingColor={onCanvasPaddingColor}
                   />
                 )}
 
@@ -421,14 +454,32 @@ export default function Home() {
               </aside>
 
               {/* ── PREVIEW ── */}
-              <div style={S.previewPane}>
+              <div style={S.previewPane} ref={previewRef}>
                 <div style={{ position:"relative", width:"100%", height:"100%" }}>
-                  <div data-preview="true" ref={previewRef}
-                    style={S.previewInner}
+                  {/* Compare button */}
+                  <button
+                    onMouseDown={() => setShowOriginal(true)}
+                    onMouseUp={() => setShowOriginal(false)}
+                    onMouseLeave={() => setShowOriginal(false)}
+                    style={S.compareBtn}
+                  >
+                    {showOriginal ? "原图" : "对比"}
+                  </button>
+
+                  {/* Zoom indicator */}
+                  <div style={S.zoomIndicator}>
+                    <span>{Math.round(zoomLevel * 100)}%</span>
+                    {zoomLevel !== 1 && (
+                      <button onClick={() => setZoomLevel(1)} style={S.zoomFitBtn}>Fit</button>
+                    )}
+                  </div>
+
+                  <div data-preview="true"
+                    style={{ ...S.previewInner, transform: `scale(${zoomLevel})`, transformOrigin: "center" }}
                     onClick={handlePreviewClick}
-                    dangerouslySetInnerHTML={{ __html: previewSvg || "" }}
+                    dangerouslySetInnerHTML={{ __html: showOriginal ? (parsed.svgText || "") : (previewSvg || "") }}
                   />
-                  {selectedTextId && parsed?.textNodes?.length > 0 && (
+                  {selectedTextId && parsed?.textNodes?.length > 0 && !showOriginal && (
                     <PreviewOverlay
                       previewRef={previewRef}
                       textNodes={parsed.textNodes}
@@ -502,6 +553,25 @@ const S = {
   presetSwatch:  { width:13, height:13, borderRadius:3 },
   presetLabel:   { fontSize:11, color:MUTED, fontFamily:MONO },
 
-  previewPane:  { background:SURFACE, borderRadius:14, border:`1px solid ${BORDER}`, height:"calc(100vh - 110px)", display:"flex", alignItems:"center", justifyContent:"center", overflow:"auto", padding:20 },
-  previewInner: { width:"100%", height:"100%" },
+  previewPane:  { background:SURFACE, borderRadius:14, border:`1px solid ${BORDER}`, height:"calc(100vh - 110px)", display:"flex", alignItems:"center", justifyContent:"center", overflow:"auto", padding:20, position:"relative" },
+  previewInner: { width:"100%", height:"100%", transition:"transform 0.15s ease" },
+
+  compareBtn: {
+    position:"absolute", top:10, left:10, zIndex:10,
+    fontSize:10, padding:"4px 10px", borderRadius:6, cursor:"pointer",
+    fontFamily:MONO, border:`1px solid ${BORDER}`, background:`${SURFACE}cc`,
+    color:MUTED, userSelect:"none",
+  },
+  zoomIndicator: {
+    position:"absolute", bottom:10, right:10, zIndex:10,
+    display:"flex", alignItems:"center", gap:6,
+    fontSize:10, color:MUTED, fontFamily:MONO,
+    background:`${SURFACE}cc`, padding:"4px 10px", borderRadius:6,
+    border:`1px solid ${BORDER}`,
+  },
+  zoomFitBtn: {
+    fontSize:9, padding:"2px 6px", borderRadius:4, cursor:"pointer",
+    fontFamily:MONO, border:`1px solid ${BORDER}`, background:"none",
+    color:ACCENT,
+  },
 };

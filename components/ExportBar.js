@@ -1,7 +1,7 @@
 // components/ExportBar.js
 // Export the themed SVG as SVG or PNG (client-side, no server needed).
 
-import { useCallback, useState } from "react";
+import { useCallback, useState, useEffect } from "react";
 
 const ACCENT = "#6C63FF";
 const BORDER = "#2A2A36";
@@ -9,9 +9,20 @@ const MUTED  = "#888899";
 const TEXT   = "#E8E8F0";
 const GREEN  = "#1A9641";
 
+// Inject spin keyframes once
+if (typeof document !== 'undefined') {
+  const styleId = 'export-bar-spin';
+  if (!document.getElementById(styleId)) {
+    const style = document.createElement('style');
+    style.id = styleId;
+    style.textContent = `@keyframes export-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`;
+    document.head.appendChild(style);
+  }
+}
+
 export default function ExportBar({ svgText, fileName }) {
-  const [pngScale,   setPngScale]   = useState(2);     // 2× = 2× native SVG px
-  const [exporting,  setExporting]  = useState(null);
+  const [pngScale,   setPngScale]   = useState(2);
+  const [exporting,  setExporting]  = useState(null);  // null | "png" | "done"
 
   const baseName = (fileName || "figure").replace(/\.svg$/i, "");
 
@@ -74,7 +85,8 @@ export default function ExportBar({ svgText, fileName }) {
         a.download = `${baseName}_themed_${pngScale}x.png`;
         a.click();
         URL.revokeObjectURL(pngUrl);
-        setExporting(null);
+        setExporting("done");
+        setTimeout(() => setExporting(null), 1500);
       }, "image/png");
 
     } catch (err) {
@@ -98,7 +110,16 @@ export default function ExportBar({ svgText, fileName }) {
         <button onClick={downloadPNG} disabled={!svgText || exporting === "png"}
           style={{ ...btnStyle, flex:1, background:`${GREEN}22`, borderColor:`${GREEN}55`,
             color: svgText ? GREEN : MUTED }}>
-          {exporting === "png" ? "Exporting…" : "↓ Download PNG"}
+          {exporting === "png" ? (
+            <span style={{ display:"inline-flex", alignItems:"center", gap:6 }}>
+              <span style={{ display:"inline-block", width:14, height:14, border:`2px solid ${GREEN}`,
+                borderTopColor:"transparent", borderRadius:"50%",
+                animation:"export-spin 0.8s linear infinite" }} />
+              Exporting…
+            </span>
+          ) : exporting === "done" ? (
+            <span style={{ color:GREEN }}>Done</span>
+          ) : "↓ Download PNG"}
         </button>
         <div style={{ display:"flex", alignItems:"center", gap:4 }}>
           <span style={{ fontSize:10, color:MUTED }}>×</span>

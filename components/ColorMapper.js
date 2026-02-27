@@ -24,16 +24,19 @@ const ROLE_CATEGORY = {
   'other':      'other',
 };
 
+const NEUTRAL_COLORS = new Set(['#ffffff', '#000000']);
+
 const CATEGORY_LABEL = {
-  data:  "📊 数据",
-  axis:  "📐 坐标轴",
-  grid:  "▦ 网格",
-  other: "💬 其他",
+  data:    "📊 数据",
+  axis:    "📐 坐标轴",
+  grid:    "▦ 网格",
+  neutral: "◑ 中性色",
+  other:   "💬 其他",
 };
 
 export default function ColorMapper({ colorGroups, colorMap, onChange }) {
   const entries = Object.entries(colorGroups || {});
-  const [collapsed, setCollapsed] = useState({});
+  const [collapsed, setCollapsed] = useState({ neutral: true });
 
   if (!entries.length) return (
     <p style={{ fontSize:11, color:MUTED }}>No colors detected.</p>
@@ -43,6 +46,12 @@ export default function ColorMapper({ colorGroups, colorMap, onChange }) {
   // colorGroups is { hex: [{id, role}] } (new) or { hex: [id] } (legacy)
   const byCategory = {};
   for (const [hex, members] of entries) {
+    // Route white/black to neutral category
+    if (NEUTRAL_COLORS.has(hex)) {
+      if (!byCategory['neutral']) byCategory['neutral'] = [];
+      byCategory['neutral'].push({ hex, members });
+      continue;
+    }
     // Determine primary role for this color
     const roles = members.map(m => typeof m === 'string' ? 'other' : m.role);
     const counts = {};
@@ -55,7 +64,7 @@ export default function ColorMapper({ colorGroups, colorMap, onChange }) {
     byCategory[primaryCat].push({ hex, members });
   }
 
-  const categoryOrder = ['data', 'axis', 'grid', 'other'];
+  const categoryOrder = ['data', 'axis', 'grid', 'neutral', 'other'];
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:0 }}>

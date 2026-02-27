@@ -36,6 +36,7 @@ export default function TextEditor({
   globalFontSize,
   selectedTextId,
   canvasPadding,
+  canvasPaddingColor,
   onTextEdit,
   onBatchTextEdit,
   onGlobalFont,
@@ -43,6 +44,7 @@ export default function TextEditor({
   onGradientChange,
   onSelectText,
   onCanvasPadding,
+  onCanvasPaddingColor,
 }) {
   const [expandedRole, setExpandedRole] = useState(null);
   const [batchMode, setBatchMode] = useState(false);
@@ -117,11 +119,17 @@ export default function TextEditor({
 
         <div style={{ marginBottom:10 }}>
           <div style={S.rowLabel}>字体</div>
-          <select value={globalFont || ""} onChange={e => onGlobalFont(e.target.value)}
+          <select value={FONTS.includes(globalFont) ? globalFont : ""} onChange={e => onGlobalFont(e.target.value)}
             style={S.select}>
             <option value="">— 不改变 —</option>
             {FONTS.map(f => <option key={f} value={f} style={{fontFamily:f}}>{f}</option>)}
           </select>
+          <input type="text"
+            value={FONTS.includes(globalFont) ? "" : (globalFont || "")}
+            onChange={e => onGlobalFont(e.target.value)}
+            placeholder="输入自定义字体名…"
+            style={{ ...S.textInput, marginTop:4, fontSize:10 }}
+          />
         </div>
 
         <div>
@@ -157,6 +165,28 @@ export default function TextEditor({
               <span style={{ fontSize:9, color:MUTED }}>px</span>
             </div>
           ))}
+        </div>
+        <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:8 }}>
+          <span style={{ fontSize:10, color:MUTED }}>背景色</span>
+          <div style={{ position:"relative", width:22, height:22, borderRadius:4,
+            overflow:"hidden", border:`1.5px solid ${BORDER}`, flexShrink:0 }}>
+            <input type="color" value={canvasPaddingColor === 'transparent' ? '#ffffff' : (canvasPaddingColor || '#ffffff')}
+              onChange={e => onCanvasPaddingColor(e.target.value)}
+              style={{ position:"absolute", top:-4, left:-4, width:34, height:34,
+                border:"none", cursor:"pointer" }} />
+          </div>
+          <span style={{ fontSize:10, color:MUTED, fontFamily:MONO, flex:1 }}>
+            {canvasPaddingColor || '#ffffff'}
+          </span>
+          <button onClick={() => onCanvasPaddingColor('transparent')}
+            style={{
+              fontSize:9, padding:"3px 8px", borderRadius:4, cursor:"pointer",
+              fontFamily:MONO, border:`1px solid ${BORDER}`,
+              background: canvasPaddingColor === 'transparent' ? `${ACCENT}22` : "none",
+              color: canvasPaddingColor === 'transparent' ? ACCENT : MUTED,
+            }}>
+            透明
+          </button>
         </div>
       </div>
 
@@ -338,13 +368,20 @@ function TextNodeRow({ node, edit, onChange }) {
 
         {/* Font family */}
         <select
-          value={currentFontFamily || ""}
+          value={FONTS.includes(currentFontFamily) ? currentFontFamily : ""}
           onChange={e => onChange("newFontFamily", e.target.value)}
           style={{ ...S.select, flex:1, marginBottom:0, fontSize:10 }}>
           <option value="">— 字体 —</option>
           {FONTS.map(f => <option key={f} value={f} style={{fontFamily:f}}>{f}</option>)}
         </select>
       </div>
+      {/* Custom font input */}
+      <input type="text"
+        value={FONTS.includes(currentFontFamily) ? "" : (currentFontFamily || "")}
+        onChange={e => onChange("newFontFamily", e.target.value)}
+        placeholder="自定义字体…"
+        style={{ ...S.textInput, marginTop:4, fontSize:10 }}
+      />
 
       {/* Position offset + rotation row */}
       <div style={{ display:"flex", gap:4, alignItems:"center", marginTop:5 }}>
